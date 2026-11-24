@@ -14,7 +14,7 @@ from matplotlib.markers import MarkerStyle
 
 # Add project root to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from src.parsers.eis_parser import parse_eis_file
+from parsers.eis_parser import parse_eis_file
 
 # Set up seaborn style for nicer defaults
 sns.set_style("whitegrid")

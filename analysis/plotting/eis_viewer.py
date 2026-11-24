@@ -8,9 +8,12 @@ from tkinter import filedialog
 import sys
 import os
 
+import plotly.io as pio
+pio.renderers.default = "browser"
+
 # Add project root to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from src.parsers.eis_parser import parse_eis_file
+from parsers.eis_parser import parse_eis_file
 
 class EISViewer:
     """Interactive EIS data viewer using Plotly"""
@@ -279,7 +282,9 @@ def main():
     # fig = viewer.plot_directory()
 
     # Option 4: Programmatic directory (uncomment to use)
-    fig = viewer.plot_directory("C:/Users/rachel.yuan/src/echem/data/plot")
+    root_dir = "/Users/rachelyuan/src/analysis/echem/analysis/src/plotting/plot_data"
+    sub_dir = '2026-09-10_W307-D05_t2'
+    fig = viewer.plot_directory(os.path.join(root_dir, sub_dir))
 
 if __name__ == "__main__":
     main()
