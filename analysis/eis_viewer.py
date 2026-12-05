@@ -5,15 +5,12 @@ import numpy as np
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog
-import sys
 import os
 
 import plotly.io as pio
 pio.renderers.default = "browser"
 
-# Add project root to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from parsers.eis_parser import parse_eis_file
+from eis_parser import parse_eis_file 
 
 class EISViewer:
     """Interactive EIS data viewer using Plotly"""
@@ -268,24 +265,7 @@ class EISViewer:
 def main():
     """Example usage"""
     viewer = EISViewer()
-    
-    # Option 1: Interactive file selection
-    # fig = viewer.plot_files()
-    
-    # Option 2: Programmatic file selection (uncomment to use)
-    # file_paths = [
-    #     "/Users/rachelyuan/analysis/echem/eis_analysis/data/raw/dta/EISPOT_071625_1K-20M_E2_banana.DTA",
-    #     "/Users/rachelyuan/analysis/echem/eis_analysis/data/raw/csv/ps-eis-071625-02.csv"
-    # ]
-    # fig = viewer.plot_files(file_paths)
-
-    # Option 3: Plot entire directory
-    # fig = viewer.plot_directory()
-
-    # Option 4: Programmatic directory (uncomment to use)
-    root_dir = "/Users/rachelyuan/src/analysis/echem/analysis/src/plotting/plot_data"
-    sub_dir = '2026-09-10_W307-D05_t2'
-    fig = viewer.plot_directory(os.path.join(root_dir, sub_dir))
+    fig = viewer.plot_files()
 
 if __name__ == "__main__":
     main()

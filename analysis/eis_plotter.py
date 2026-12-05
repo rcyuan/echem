@@ -7,14 +7,10 @@ import pandas as pd
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog
-import sys
-import os
 import numpy as np
 from matplotlib.markers import MarkerStyle
 
-# Add project root to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from parsers.eis_parser import parse_eis_file
+from eis_parser import parse_eis_file 
 
 # Set up seaborn style for nicer defaults
 sns.set_style("whitegrid")
