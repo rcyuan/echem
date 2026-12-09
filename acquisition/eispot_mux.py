@@ -170,6 +170,7 @@ def main():
 	og.add_argument('--file-name-format', type=str, default='{}_{:02d}.csv', help='Output file name format')
 	og.add_argument('--dataset-name', type=str, default='test', help='Output file prefix')
 	og.add_argument('--no-dataset-directory', action='store_true', help='write output files directly to --file-path without creating a dataset subdirectory')
+	og.add_argument('--channel-map', type=str, default=None, help='name of channel mapping in corresponding .xls sheet, if you have one')
 	args = ap.parse_args()
 
 	###
@@ -239,6 +240,7 @@ def main():
 	settings = {
 		'timestamp': datetime.datetime.now().isoformat(),
 		'dataset_name': args.dataset_name,
+		'channel_map': args.channel_map,
 		'channels': args.channels,
 		**parameter_list
 	}
