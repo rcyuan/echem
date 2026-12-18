@@ -8,7 +8,7 @@ Working benchtop echem codebase
 
 ```
 acquisition/    # Data acquisition -- just MUX interfacing for potentiostatic EIS for now
-analysis/       # Just a basic .DTA/.csv parser for EIS data + quick plot scripts for now
+analysis/       # .DTA/.csv EIS parser + plot scripts (eis_viewer.py: quick look; eis_plotter.py: channel-mapped)
 ```
 
 
@@ -50,8 +50,11 @@ python acquisition/mux.py --set 0 3 12  #turn on channels 0, 3, 12
 python acquisition/mux.py --none #turn off all channels
 python acquisition/mux.py --all #turn on all channels
 
-# To quickly plot .DTA/.csv EIS data:
-python analysis/src/plotting/eis_viewer.py #by default, plots all files that are in /data/plot
+# To quickly plot .DTA/.csv EIS data (no channel mapping; pick files in a dialog):
+python analysis/eis_viewer.py
+
+# To plot a session folder with sites/groups from analysis/channel_mappings.xlsx:
+python analysis/eis_plotter.py data/<device>/<session>   # no folder = pick one in a dialog
 ```
 
 Available arguments can be found within `eispot_mux.py` (for EIS) and `mux.py` (for MUX control). 

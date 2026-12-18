@@ -3,3 +3,4 @@ plotly
 PyYAML==6.0.1
 numpy==1.21.6
 gamry_parser
+openpyxl

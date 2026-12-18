@@ -1,331 +1,314 @@
-# src/plotting/eis_plotter.py
-import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
-import seaborn as sns
-import yaml
-import pandas as pd
+#!/usr/bin/env python3
+"""Plot one EIS session: |Z| and phase stacked, channels colored by group.
+
+Each session folder holds the channel CSVs plus a *_settings.json. The JSON's
+"channel_map" field names a tab in channel_mappings.xlsx (project root); that
+tab says which site and group each mux channel is. Any measured channel with no
+site in the map is drawn in grey as "no site".
+
+Usage (from the project root, echem/analysis):
+    python eis_plotter.py data/W306-D01/W306-D01_2026-11-02_O2-plasma-t10
+    python eis_plotter.py data/W306-D01/*/            # one figure per session
+    python eis_plotter.py SESSION --channel-map FLEX-LRG_BGA_Gamry   # override / not-yet-renamed data
+    python eis_plotter.py                              # pick a folder in a dialog
+
+Or from python / a notebook:
+    from eis_plotter import plot_session
+    fig = plot_session("data/W306-D01/...")
+"""
+import argparse
+import csv
+import json
+import re
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog
-import numpy as np
-from matplotlib.markers import MarkerStyle
+
+import openpyxl
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from eis_parser import parse_eis_file 
 
-# Set up seaborn style for nicer defaults
-sns.set_style("whitegrid")
-plt.rcParams['font.family'] = 'sans-serif'
-plt.rcParams['font.sans-serif'] = ['Arial', 'DejaVu Sans', 'Liberation Sans']
+PROJECT_ROOT = Path(__file__).resolve().parent
 
-def apply_standard_eis_layout(ax, title="EIS Data", config=None):
-    """Apply standard EIS plot layout to any matplotlib axes"""
-    # Use config if provided, otherwise use defaults
-    if config:
-        style_config = config.get('style', {})
-        title_font_size = style_config.get('title_font_size', 16)
-        axis_font_size = style_config.get('axis_font_size', 12)
-        legend_font_size = style_config.get('legend_font_size', 10)
-        figure_size = style_config.get('figure_size', [10, 6])
-    else:
-        # Defaults for auto plots
-        title_font_size = 18
-        axis_font_size = 14
-        legend_font_size = 12
-        figure_size = [10, 8]
-    
-    # Set title
-    ax.set_title(title, fontsize=title_font_size, fontweight='bold', pad=20)
-    
-    # Set axis labels and scales
-    ax.set_xlabel("Frequency (Hz)", fontsize=axis_font_size, fontweight='bold')
-    ax.set_ylabel("Impedance Magnitude (Ω)", fontsize=axis_font_size, fontweight='bold')
-    
-    # Set log scales
-    ax.set_xscale('log')
-    ax.set_yscale('log')
-    
-    # Style the axes
-    ax.tick_params(axis='both', which='major', labelsize=axis_font_size-2, 
-                   length=5, width=1, direction='out')
-    ax.tick_params(axis='both', which='minor', length=3, width=0.5, direction='out')
-    
-    # Grid styling
-    ax.grid(True, which='major', alpha=0.6, linewidth=0.8)
-    ax.grid(True, which='minor', alpha=0.3, linewidth=0.4)
-    
-    # Spine styling
-    for spine in ax.spines.values():
-        spine.set_linewidth(1)
-        spine.set_color('black')
-    
-    # Set figure size if we have access to the figure
-    fig = ax.get_figure()
-    if fig:
-        fig.set_size_inches(figure_size[0], figure_size[1])
-        fig.tight_layout()
-    
-    return ax
+# ---------------------------------------------------------------- settings
+CHANNEL_MAPS = PROJECT_ROOT / "channel_mappings.xlsx"   # or a folder of <map name>.csv files
+SITE_PREFIX = "E"           # a purely numeric site label 3 is shown as "E3"
 
-def select_files():
-    """Open file dialog to select EIS files"""
-    root = tk.Tk()
-    root.withdraw()  # Hide the main window
-    
-    file_paths = filedialog.askopenfilenames(
-        title="Select EIS Files",
-        filetypes=[
-            ("EIS files", "*.dta *.csv *.DTA"),
-            ("DTA files", "*.dta *.DTA"), 
-            ("CSV files", "*.csv"),
-            ("All files", "*.*")
-        ]
-    )
-    
-    root.destroy()
-    return list(file_paths)
+# Axis ranges. Log axis range is in decades ([2, 9] = 1e2 to 1e9 Ω). None = autoscale.
+MAG_RANGE = [2, 9]
+PHASE_RANGE = [-90, 0]
+PHASE_DTICK = 15
 
-def select_directory():
-    """Open dialog to select a directory containing EIS files"""
-    root = tk.Tk()
-    root.withdraw()  # Hide the main window
-    
-    directory = filedialog.askdirectory(title="Select Directory with EIS Files")
-    
-    root.destroy()
-    return directory
+FIG_WIDTH, FIG_HEIGHT = 1500, 1300
 
-def load_eis_files_from_directory(directory_path):
-    """Load all EIS files from a directory"""
-    directory = Path(directory_path)
-    eis_extensions = ['.dta', '.DTA', '.csv']
-    
-    file_paths = []
-    for ext in eis_extensions:
-        file_paths.extend(directory.glob(f'*{ext}'))
-    
-    # Sort alphabetically
-    file_paths = sorted([str(path) for path in file_paths])
-    
-    print(f"Loading {len(file_paths)} files from {directory_path}")
-    
-    data_files = {}
-    for file_path in file_paths:
-        try:
-            filename = Path(file_path).name
-            df = parse_eis_file(file_path)
-            data_files[filename] = df
-            print(f"  ✓ {filename} ({len(df)} points)")
-        except Exception as e:
-            print(f"  ✗ Error loading {filename}: {e}")
-    
-    print(f"Successfully loaded {len(data_files)} files")
-    return data_files
+# Group colors are handed out in the order groups first appear in the channel map,
+# so the same design gets the same colors whichever connection chain was used.
+# Validated categorical palette (colorblind-checked in this order); grey is reserved
+# for channels with no site.
+GROUP_COLORS = ["#1a67da", "#eb6834", "#71c0f5", "#eda100",
+                "#fd9ec2", "#00B500", "#46f354", "#e34948"]
+NO_SITE_COLOR = "#8c8c8c"
+NO_SITE_GROUP = "no site"
 
-def load_eis_files_from_paths(file_paths):
-    """Load EIS files from specific file paths"""
-    print(f"Loading {len(file_paths)} specified files...")
-    
-    data_files = {}
-    for file_path in file_paths:
-        try:
-            filename = Path(file_path).name
-            df = parse_eis_file(file_path)
-            data_files[filename] = df
-            print(f"  ✓ {filename} ({len(df)} points)")
-        except Exception as e:
-            print(f"  ✗ Error loading {filename}: {e}")
-    
-    print(f"Successfully loaded {len(data_files)} files")
-    return data_files
+CHANNEL_RE = re.compile(r"_(?:ch)?(\d{2})\.csv$", re.IGNORECASE)
 
-def create_config_plot(data_files, config_path, save_path=None, show_plot=True):
-    """Create plot based on config file specifications"""
-    # Load config
+
+# ---------------------------------------------------------------- channel maps
+def _cell(v):
+    return "" if v is None else str(v).strip()
+
+
+def _site_label(v):
+    s = _cell(v)
     try:
-        with open(config_path, 'r') as file:
-            config = yaml.safe_load(file)
-        print(f"✓ Loaded configuration from {config_path}")
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Config file {config_path} not found.")
-    except yaml.YAMLError as e:
-        raise ValueError(f"Error parsing YAML file: {e}")
-    
-    if 'files' not in config:
-        raise ValueError("Config must contain 'files' section with individual file specifications.")
-    
-    # Create figure and axis
-    figure_size = config.get('style', {}).get('figure_size', [10, 8])
-    fig, ax = plt.subplots(figsize=figure_size)
-    
-    file_configs = config['files']
-    plot_settings = config.get('plot_settings', {})
-    
-    for filename, file_config in file_configs.items():
-        if filename not in data_files:
-            print(f"⚠️  File '{filename}' specified in config but not found in loaded data")
+        f = float(s)
+        if f.is_integer():
+            return f"{SITE_PREFIX}{int(f)}"
+    except ValueError:
+        pass
+    return s
+
+
+def load_channel_map(name, source=CHANNEL_MAPS):
+    """Read one channel map.
+
+    Rows above the header are free-text notes. The header row is the first row
+    containing both 'site' and 'mux_ch'; 'group' is optional. All other columns
+    are ignored. A blank or '-' mux_ch means that site wasn't measured.
+
+    Returns (channels, group_order):
+        channels:    {mux_ch: (site, group)}
+        group_order: groups in order of first appearance (measured or not)
+    """
+    source = Path(source)
+    if source.suffix.lower() in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(source, read_only=True, data_only=True)
+        if name not in wb.sheetnames:
+            raise KeyError(f"No tab '{name}' in {source.name}. Tabs are: {wb.sheetnames}")
+        rows = [[_cell(c) for c in r] for r in wb[name].iter_rows(values_only=True)]
+    else:
+        with open(source / f"{name}.csv", newline="", encoding="utf-8-sig") as f:
+            rows = [[_cell(c) for c in r] for r in csv.reader(f)]
+
+    try:
+        h = next(i for i, r in enumerate(rows) if "site" in r and "mux_ch" in r)
+    except StopIteration:
+        raise ValueError(f"Channel map '{name}': no header row with both 'site' and 'mux_ch'")
+    header = rows[h]
+    i_site, i_ch = header.index("site"), header.index("mux_ch")
+    i_group = header.index("group") if "group" in header else None
+
+    channels, group_order = {}, []
+    for r in rows[h + 1:]:
+        r = r + [""] * (len(header) - len(r))
+        if not r[i_site]:
             continue
-        
-        df = data_files[filename]
-        
-        # Get styling from config with defaults
-        color = file_config.get('color', '#1f77b4')  # matplotlib default blue
-        marker = file_config.get('marker', 'o')
-        line_width = plot_settings.get('line_width', 2)
-        marker_size = plot_settings.get('marker_size', 6)
-        alpha = file_config.get('alpha', 0.8)
-        linestyle = file_config.get('linestyle', '-')
-        
-        # Plot the data
-        ax.plot(df['frequency_hz'], df['z_magnitude_ohm'],
-               marker=marker, linestyle=linestyle, linewidth=line_width, 
-               markersize=marker_size, color=color, label=filename, alpha=alpha,
-               markerfacecolor=color, markeredgecolor='white', markeredgewidth=0.5)
-    
-    # Apply standard layout using config
-    title = config.get('title', 'EIS Data')
-    apply_standard_eis_layout(ax, title, config)
-    
-    # Legend configuration
-    legend_config = config.get('legend', {})
-    if legend_config.get('show', True):
-        legend_location = legend_config.get('location', 'best')
-        legend_fontsize = config.get('style', {}).get('legend_font_size', 10)
-        
-        if legend_location == 'outside':
-            ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=legend_fontsize)
-            plt.subplots_adjust(right=0.75)
+        group = r[i_group] if i_group is not None and r[i_group] else "sites"
+        if group not in group_order:
+            group_order.append(group)
+        if r[i_ch] in ("", "-"):
+            continue
+        ch = int(float(r[i_ch]))
+        if ch in channels:
+            raise ValueError(f"Channel map '{name}': mux_ch {ch} appears twice")
+        channels[ch] = (_site_label(r[i_site]), group)
+    return channels, group_order
+
+
+# ---------------------------------------------------------------- sessions
+def find_channel_files(folder):
+    """{mux_ch: csv path} for every channel CSV in the folder."""
+    files = {}
+    for f in sorted(Path(folder).glob("*.csv")):
+        m = CHANNEL_RE.search(f.name)
+        if m:
+            files[int(m.group(1))] = f
+    return files
+
+
+def read_settings(folder):
+    jsons = sorted(Path(folder).glob("*_settings.json"))
+    if len(jsons) != 1:
+        print(f"  ! expected one *_settings.json in {Path(folder).name}, found {len(jsons)}")
+        return {}
+    return json.loads(jsons[0].read_text())
+
+
+def _natural_key(s):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s or "")]
+
+
+def load_session(folder, channel_map=None, maps_source=CHANNEL_MAPS):
+    """Load a session folder into a list of channel records, sorted for plotting.
+
+    Each record: dict(ch, site, group, label, freq, zmag, phase).
+    channel_map overrides the map named in the session JSON.
+    """
+    folder = Path(folder)
+    settings = read_settings(folder)
+    map_name = channel_map or settings.get("channel_map")
+
+    if map_name:
+        mapping, group_order = load_channel_map(map_name, maps_source)
+    else:
+        print(f"  ! {folder.name}: no channel_map in JSON and none given; channels shown unmapped")
+        mapping, group_order = {}, []
+
+    records = []
+    for ch, path in find_channel_files(folder).items():
+        try:
+            df = parse_eis_file(str(path))
+        except Exception as e:  # keep going if one file is bad
+            print(f"  ✗ {path.name}: {e}")
+            continue
+        site, group = mapping.get(ch, (None, NO_SITE_GROUP if map_name else "unmapped"))
+        label = f"{site} (ch{ch:02d})" if site else f"ch{ch:02d}" + (" (no site)" if map_name else "")
+        records.append(dict(
+            ch=ch, site=site, group=group, label=label,
+            freq=list(df["frequency_hz"]),
+            zmag=list(df["z_magnitude_ohm"]),
+            phase=list(df["phase_deg"]),
+        ))
+
+    order = {g: i for i, g in enumerate(group_order)}
+    records.sort(key=lambda r: (order.get(r["group"], len(order)),
+                                _natural_key(r["site"]), r["ch"]))
+    return dict(name=folder.name, map_name=map_name, group_order=group_order,
+                records=records, mapping=mapping)
+
+# ---------------------------------------------------------------- plotting
+def _style(session):
+    """color per group"""
+    groups = list(session["group_order"])
+    for r in session["records"]:
+        if r["group"] not in groups and r["group"] != NO_SITE_GROUP:
+            groups.append(r["group"])
+    if len(groups) > len(GROUP_COLORS):
+        print(f"  ! {len(groups)} groups but {len(GROUP_COLORS)} colors; some groups share a color ")
+    style = {g: (GROUP_COLORS[i % len(GROUP_COLORS)])
+             for i, g in enumerate(groups)}
+    style[NO_SITE_GROUP] = (NO_SITE_COLOR)
+    return style
+
+
+def make_figure(session):
+    style = _style(session)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04)
+
+    trace_groups = []      # group of each trace, for the group buttons
+    seen_groups = set()
+    for r in session["records"]:
+        if session["map_name"] is None:     # no map: give each channel its own color
+            i = r["ch"]
+            color = GROUP_COLORS[i % len(GROUP_COLORS)]
         else:
-            ax.legend(loc=legend_location, fontsize=legend_fontsize)
-    
-    # Add instructions as text box
-    textstr = ('💡 Legend shows all traces\n'
-               '📊 Log-log scale for frequency vs impedance\n'
-               '💾 Use toolbar to save image')
-    props = dict(boxstyle='round', facecolor='wheat', alpha=0.8)
-    ax.text(0.02, 0.98, textstr, transform=ax.transAxes, fontsize=10,
-            verticalalignment='top', bbox=props)
-
-
-    plt.tight_layout()
-    plt.show(block=True)
-    
-    # Save if path provided
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-        print(f"Plot saved to {save_path}")
-    
-    return fig, ax
-
-def plot_eis_data(directory_path=None, file_paths=None, config_path=None, 
-                  save_path=None, show_plot=True):
-    """
-    Main function to plot EIS data with flexible input options
-    
-    Args:
-        directory_path (str, optional): Path to directory containing EIS files
-        file_paths (list, optional): List of specific file paths to load
-        config_path (str, optional): Path to YAML config for styled plotting
-        save_path (str, optional): Path to save the plot image
-        show_plot (bool): Whether to display the plot (default: True)
-        
-    Returns:
-        tuple: (matplotlib.figure.Figure, matplotlib.axes.Axes) The created plot objects
-        
-    Usage:
-        # Auto plot from directory
-        fig, ax = plot_eis_data(directory_path="data/experiment/")
-        
-        # Auto plot with file dialog
-        fig, ax = plot_eis_data()
-        
-        # Config-based plot
-        fig, ax = plot_eis_data(directory_path="data/", config_path="config/plot.yaml")
-        
-        # Specific files with config and save
-        fig, ax = plot_eis_data(file_paths=["file1.dta", "file2.csv"], 
-                               config_path="config/plot.yaml", 
-                               save_path="output/eis_plot.png")
-    """
-    
-    # Load data files
-    if directory_path:
-        data_files = load_eis_files_from_directory(directory_path)
-    elif file_paths:
-        data_files = load_eis_files_from_paths(file_paths)
-    else:
-        # Open file dialog
-        selected_files = select_files()
-        if not selected_files:
-            print("No files selected.")
-            return None, None
-        data_files = load_eis_files_from_paths(selected_files)
-    
-    # Create plot based on whether config is provided
-    if config_path:
-        return create_config_plot(data_files, config_path, save_path, show_plot)
-    else:
-        return create_auto_plot(data_files, save_path, show_plot)
-
-def plot_directory(directory_path=None, config_path=None, save_path=None, show_plot=True):
-    """Convenience function to plot all files from a directory"""
-    if directory_path is None:
-        directory_path = select_directory()
-        if not directory_path:
-            print("No directory selected.")
-            return None, None
-    
-    return plot_eis_data(directory_path=directory_path, config_path=config_path,
-                        save_path=save_path, show_plot=show_plot)
-
-def save_plot_formats(fig, base_path, formats=['png', 'pdf', 'svg']):
-    """Save plot in multiple formats"""
-    base = Path(base_path).with_suffix('')
-    saved_files = []
-    
-    for fmt in formats:
-        output_path = f"{base}.{fmt}"
-        fig.savefig(output_path, dpi=300, bbox_inches='tight', format=fmt)
-        saved_files.append(output_path)
-        print(f"Saved: {output_path}")
-    
-    return saved_files
-
-def main():
-    """Example usage"""
-    print("=== Static EIS Plotting Examples ===")
-    
-    # Example 1: Auto plot with file dialog (commented out for non-interactive use)
-    # print("1. Auto plot with file selection dialog:")
-    # fig, ax = plot_eis_data()
-    
-    # Example 2: Auto plot from directory with save
-    # print("2. Auto plot from directory with save:")
-    # fig, ax = plot_eis_data(
-    #     directory_path="/Users/rachelyuan/analysis/echem/eis_analysis/data/plot",
-    #     save_path="output/auto_eis_plot.png"
-    # )
-    
-    # Example 3: Config-based plot
-    print("3. Config-based presentation plot:")
-    
-    try:
-        fig, ax = plot_eis_data(
-            directory_path="/Users/rachelyuan/analysis/echem/eis_analysis/data/plot", 
-            config_path="/Users/rachelyuan/analysis/echem/eis_analysis/config/test_config.yaml",
-            save_path="output/config_eis_plot.png"
+            color = style[r["group"]]
+        legendgroup = f"ch{r['ch']:02d}"    # links |Z| and phase traces of one channel
+        title = None
+        if r["group"] not in seen_groups:   # group heading above its first channel
+            seen_groups.add(r["group"])
+            title = dict(text=f"<b>{r['group']}</b>")
+        common = dict(
+            x=r["freq"], mode="markers+lines", name=r["label"],
+            legendgroup=legendgroup,
+            line=dict(color=color, width=1.5),
+            marker=dict(color=color, symbol='circle', size=6),
         )
-        # fig.show(block=True)
-        # Save in multiple formats
-        # if fig:
-        #     save_plot_formats(fig, "output/multi_format_plot", ['png', 'pdf', 'svg'])
+        fig.add_trace(go.Scatter(
+            y=r["zmag"], showlegend=True,
+            legendgrouptitle=title,
+            hovertemplate=(f"<b>{r['label']}</b>  {r['group']}<br>"
+                           "%{x:.3s} Hz<br>|Z| %{y:.3s}Ω<extra></extra>"),
+            **common), row=1, col=1)
+        fig.add_trace(go.Scatter(
+            y=r["phase"], showlegend=False,
+            hovertemplate=(f"<b>{r['label']}</b>  {r['group']}<br>"
+                           "%{x:.3s} Hz<br>phase %{y:.1f}°<extra></extra>"),
+            **common), row=2, col=1)
+        trace_groups += [r["group"], r["group"]]
 
-    except FileNotFoundError:
-        print("   Create config/test_config.yaml to test config plotting")
-    
-    # Example 4: Directory plotting with optional config
-    # print("4. Directory plotting with optional config:")
-    # fig, ax = plot_directory()  # Opens directory dialog
-    # fig, ax = plot_directory("data/experiment/", "config/plot.yaml", "output/dir_plot.png")
+    axis = dict(showline=True, linewidth=1.5, linecolor="black", mirror=True,
+                ticks="outside", ticklen=5, showgrid=True, gridcolor="#e6e6e6",
+                minor=dict(ticks="outside", ticklen=3, showgrid=False))
+    fig.update_xaxes(type="log", **axis)
+    fig.update_xaxes(title_text="Frequency (Hz)", row=2, col=1)
+    fig.update_yaxes(type="log", title_text="|Z| (Ω)", range=MAG_RANGE, **axis, row=1, col=1)
+    fig.update_yaxes(title_text="Phase (°)", range=PHASE_RANGE, dtick=PHASE_DTICK,
+                     **axis, row=2, col=1)
+
+    # One on/off toggle button per group, in a row between the title and the plot.
+    # Each button is its own single-button menu: click once to hide the group
+    # (it stays greyed out in the legend), click again to show it.
+    margin = dict(l=80, r=220, t=100, b=70)
+    plot_px = FIG_WIDTH - margin["l"] - margin["r"]
+    menus, x = [], 0.0
+    for g in dict.fromkeys(trace_groups):
+        idx = [i for i, tg in enumerate(trace_groups) if tg == g]
+        menus.append(dict(
+            type="buttons", showactive=False, active=0,
+            x=x, y=1.01, xanchor="left", yanchor="bottom", pad=dict(t=0, r=0),
+            buttons=[dict(label=g, method="restyle",
+                          args=[{"visible": True}, idx],
+                          args2=[{"visible": "legendonly"}, idx])],
+        ))
+        x += (7.5 * len(g) + 34) / plot_px     # rough button width, as a fraction of the plot
+
+    fig.update_layout(
+        title=dict(text=f"{session['name']}<br>",
+                   y=0.97, yanchor="top"),
+        width=FIG_WIDTH, height=FIG_HEIGHT, autosize=False,
+        plot_bgcolor="white", hovermode="closest",
+        legend=dict(groupclick="togglegroup", tracegroupgap=2,
+                    x=1.02, y=1, xanchor="left", yanchor="top"),
+        updatemenus=menus,
+        margin=margin,
+    )
+    return fig
+
+
+def plot_session(folder, channel_map=None, maps_source=CHANNEL_MAPS, show=True, save=True):
+    folder = Path(folder).resolve()
+    session = load_session(folder, channel_map, maps_source)
+    fig = make_figure(session)
+    config = {"toImageButtonOptions": dict(
+        format="png", filename=session["name"],
+        width=FIG_WIDTH, height=FIG_HEIGHT, scale=2)}
+    if save or show:
+        out = folder / f"{session['name']}.html"
+        fig.write_html(out, config=config, auto_open=show)
+        print(f"  saved {out}")
+    return fig
+
+
+# ---------------------------------------------------------------- command line
+def _pick_folder():
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    folder = filedialog.askdirectory(title="Select an EIS session folder",
+                                     initialdir=PROJECT_ROOT / "data")
+    root.destroy()
+    return folder
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folders", nargs="*", type=Path, help="session folder(s); none = pick in a dialog")
+    ap.add_argument("--channel-map", help="override the channel map named in the session JSON")
+    ap.add_argument("--maps", type=Path, default=CHANNEL_MAPS, help="channel map workbook or CSV folder")
+    args = ap.parse_args(argv)
+
+    folders = args.folders or [p for p in [_pick_folder()] if p]
+    if not folders:
+        print("No folder selected.")
+        return
+    for folder in folders:
+        if Path(folder).is_dir():
+            plot_session(folder, args.channel_map, args.maps)
+        else:
+            print(f"Not a folder: {folder}")
+
 
 if __name__ == "__main__":
     main()
