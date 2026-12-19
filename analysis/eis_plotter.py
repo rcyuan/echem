@@ -193,7 +193,7 @@ def _style(session):
 
 def make_figure(session):
     style = _style(session)
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06)
 
     trace_groups = []      # group of each trace, for the group buttons
     seen_groups = set()
@@ -231,6 +231,7 @@ def make_figure(session):
                 ticks="outside", ticklen=5, showgrid=True, gridcolor="#e6e6e6",
                 minor=dict(ticks="outside", ticklen=3, showgrid=False))
     fig.update_xaxes(type="log", **axis)
+    fig.update_xaxes(showticklabels=True, row=1, col=1)     # frequency numbers under |Z| too
     fig.update_xaxes(title_text="Frequency (Hz)", row=2, col=1)
     fig.update_yaxes(type="log", title_text="|Z| (Ω)", range=MAG_RANGE, **axis, row=1, col=1)
     fig.update_yaxes(title_text="Phase (°)", range=PHASE_RANGE, dtick=PHASE_DTICK,

@@ -1,7 +1,7 @@
 # analysis/eis_viewer.py
 import plotly.graph_objects as go
 import plotly.express as px
-import numpy as np
+from plotly.subplots import make_subplots
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog
@@ -89,97 +89,70 @@ class EISViewer:
         print(f"Successfully loaded {len(self.data_files)} files")
     
     def create_plot(self):
-        """Create interactive Plotly figure"""
-        fig = go.Figure()
-        
+        """Create interactive Plotly figure: |Z| on top, phase below, shared frequency axis"""
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06)
+
         for i, (filename, df) in enumerate(self.data_files.items()):
             # Cycle through colors and markers
             color = self.colors[i % len(self.colors)]
             marker = self.markers[i % len(self.markers)]
-            
-            # Create hover text with filename, frequency, and impedance
-            hover_text = [
-                f"File: {filename}<br>"
-                f"Frequency: {freq:.2e} Hz<br>"
-                f"Impedance: {z:.2e} Ω"
-                for freq, z in zip(df['frequency_hz'], df['z_magnitude_ohm'])
-            ]
-            
-            fig.add_trace(go.Scatter(
+
+            # Settings shared by the |Z| and phase traces of one file.
+            # legendgroup links them: clicking the legend entry toggles both.
+            common = dict(
                 x=df['frequency_hz'],
-                y=df['z_magnitude_ohm'],
                 mode='markers+lines',
                 name=filename,
+                legendgroup=filename,
                 line=dict(color=color, width=1),
-                marker=dict(
-                    symbol=marker,
-                    size=5,
-                    color=color
-                ),
-                hovertemplate='%{hovertext}<extra></extra>',
-                hovertext=hover_text
-            ))
-        
-        # Configure layout with log scales and formatting
+                marker=dict(symbol=marker, size=5, color=color),
+            )
+
+            fig.add_trace(go.Scatter(
+                y=df['z_magnitude_ohm'],
+                showlegend=True,
+                hovertemplate=(f"File: {filename}<br>"
+                               "Frequency: %{x:.2e} Hz<br>"
+                               "Impedance: %{y:.2e} Ω<extra></extra>"),
+                **common), row=1, col=1)
+
+            fig.add_trace(go.Scatter(
+                y=df['phase_deg'],
+                showlegend=False,     # one legend entry per file, from the |Z| trace
+                hovertemplate=(f"File: {filename}<br>"
+                               "Frequency: %{x:.2e} Hz<br>"
+                               "Phase: %{y:.1f}°<extra></extra>"),
+                **common), row=2, col=1)
+
+        # Axis styling shared by both panels
+        axis = dict(
+            showline=True, linewidth=2, linecolor='black', mirror=True,
+            ticks='outside', ticklen=5,
+            minor=dict(ticklen=3, tickcolor='black', showgrid=False),
+        )
+        fig.update_xaxes(type='log', **axis)
+        fig.update_xaxes(showticklabels=True, row=1, col=1)           # frequency numbers under |Z| too
+        fig.update_xaxes(title_text='Frequency (Hz)', row=2, col=1)   # axis title only on the bottom panel
+        fig.update_yaxes(showgrid=True, gridwidth=1, gridcolor='lightgray', **axis)
+        fig.update_yaxes(title_text='Impedance Magnitude (Ω)', type='log', row=1, col=1)
+        fig.update_yaxes(title_text='Phase (°)', range=[-90, 0], dtick=15, row=2, col=1)
+
         fig.update_layout(
             title="EIS Data Viewer",
-            xaxis=dict(
-                title="Frequency (Hz)",
-                type="log",
-                # showgrid=True,
-                # gridwidth=1,
-                # gridcolor='lightgray',
-                showline=True,
-                linewidth=2,
-                linecolor='black',
-                mirror=True,
-                ticks='outside',
-                ticklen=5,
-                minor=dict(
-                    ticklen=3,
-                    tickcolor='black',
-                    showgrid=False,
-                    gridcolor='lightgray',
-                    gridwidth=0.5
-                )
-            ),
-            yaxis=dict(
-                title="Impedance Magnitude (Ω)",
-                type="log",
-                # range=[3, np.log10(30e6)],
-                showgrid=True,
-                gridwidth=1,
-                gridcolor='lightgray',
-                showline=True,
-                linewidth=2,
-                linecolor='black',
-                mirror=True,
-                ticks='outside',
-                ticklen=5,
-                minor=dict(
-                    ticklen=3,
-                    tickcolor='black',
-                    showgrid=False,
-                    gridcolor='lightgray',
-                    gridwidth=0.5
-                )
-            ),
-            width=1300,   # Your preferred width
-            height=940,   # Your preferred height
+            width=1300,
+            height=1200,          # taller to fit two panels
             autosize=True,
             showlegend=True,
             legend=dict(
-                x=1.02,
-                y=1,
-                xanchor='left',
-                yanchor='top'
+                x=1.02, y=1, xanchor='left', yanchor='top',
+                groupclick='togglegroup',   # click toggles |Z| and phase together
             ),
-            margin=dict(r=100),  # Extra space for legend
-            plot_bgcolor='white'
+            margin=dict(r=100),
+            plot_bgcolor='white',
         )
-        
+
         return fig
-    
+
     def add_files(self):
         """Add additional files to existing plot"""
         new_file_paths = self.select_files()
